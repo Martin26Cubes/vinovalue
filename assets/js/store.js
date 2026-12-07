@@ -20,6 +20,7 @@
       let h = 5381; for (const c of txt) h = ((h << 5) + h + c.charCodeAt(0)) >>> 0; return 'f' + h.toString(16);
     }
   }
+  const DEMO_EMAIL = 'demo@vinovalue.example';
   const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
   const normEmail = e => String(e || '').trim().toLowerCase();
 
@@ -28,7 +29,7 @@
 
   function sampleCellar() {
     return D.SAMPLE_CELLAR.map(([wine, qty, paid, ago, loc, bin]) => ({
-      id: uid(), wine, qty, paid, boughtT: D.NOW - ago, loc, bin, rating: 0, note: '', listed: 0
+      id: uid(), wine, qty, paid, boughtT: D.NOW - ago, loc, bin, rating: 0, note: '', listed: 0, sample: true
     }));
   }
 
@@ -61,6 +62,7 @@
     async signUp({ name, email, password }) {
       email = normEmail(email);
       const all = users();
+      if (email === DEMO_EMAIL) throw new Error('This email is reserved for the demo. Please use your own email.');
       if (all[email]) throw new Error('An account with this email already exists on this device. Try logging in.');
       const salt = uid();
       const u = { name: name.trim(), email, salt, pw: await hashPw(password, salt), created: Date.now(), onboarded: false,
@@ -79,7 +81,7 @@
     },
 
     async demo() {
-      const email = 'demo@vinovalue.example';
+      const email = DEMO_EMAIL;
       const all = users();
       if (!all[email]) {
         const salt = uid();
@@ -100,9 +102,10 @@
 
     saveUser() { const all = users(); all[this.user.email] = this.user; saveUsers(all); },
     save() { if (this.user) set(K_DATA + this.user.email, JSON.stringify(this.data)); },
-    loadSample() { this.data.cellar = sampleCellar().concat(this.data.cellar); const f = freshData(true);
+    loadSample() { if (this.hasSample()) return false; this.data.cellar = sampleCellar().concat(this.data.cellar); const f = freshData(true);
       this.data.watch = [...new Set([...this.data.watch, ...f.watch])]; this.data.follows = [...new Set([...this.data.follows, ...f.follows])];
-      this.data.groups = [...new Set([...this.data.groups, ...f.groups])]; this.save(); },
+      this.data.groups = [...new Set([...this.data.groups, ...f.groups])]; this.save(); return true; },
+    hasSample() { return this.data.cellar.some(i => i.sample && i.qty > 0); },
     resetData(withSample) { this.data = freshData(withSample); this.save(); },
     uid
   };

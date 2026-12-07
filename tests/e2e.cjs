@@ -44,7 +44,7 @@ function ok(cond, msg) { if (!cond) throw new Error('FAILED: ' + msg); log.push(
   await shot('signup');
   await tap('#f button[type=submit]');
   await page.waitForSelector('.prog');
-  ok(location => true, 'onboarding opens');
+  ok(await page.locator('.prog').isVisible(), 'onboarding opens');
   await shot('onboarding-1');
   for (let i = 0; i < 5; i++) { await page.locator('.opt').nth(2 > (await page.locator('.opt').count()) - 1 ? 0 : 2).tap(); await tap('#next'); }
   ok((await page.locator('h1').innerText()).includes('sample cellar'), 'last onboarding step offers sample cellar');

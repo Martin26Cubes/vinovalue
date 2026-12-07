@@ -126,7 +126,8 @@
 
   /* ---------- Router ---------- */
   function route() {
-    const h = decodeURIComponent(location.hash.replace(/^#/, '')) || '';
+    let h = location.hash.replace(/^#/, '');
+    try { h = decodeURIComponent(h); } catch (e) { /* keep raw hash */ }
     const m = h.match(/^(wine|bottle|sell|group|post|blog|learn|cellar-add)-(.+)$/);
     return m ? { name: m[1], id: m[2] } : { name: h || 'home' };
   }
@@ -160,6 +161,14 @@
   const VIEWS = {};
 
   /* ---------- Welcome / auth ---------- */
+  function resetUI() {
+    Object.assign(UI.search, { q: '', region: 'All', grape: 'All', vint: 'All', type: 'All', sort: 'score', period: 60 });
+    Object.assign(UI, { wineRange: '10Y', from: null, to: null, homeRange: 50, pfRange: '20Y', pfShow: 'all', commTab: 'feed', cellarLoc: 'all', ob: 0, obAnswers: null, dsel: {}, dspeed: null, deliverPre: null, typing: {} });
+  }
+  async function startDemo() {
+    try { resetUI(); await St.demo(); toast('Welcome! You are using the demo account.'); go('home'); }
+    catch (e) { toast('The demo account could not be opened on this device.'); }
+  }
   VIEWS.welcome = () => {
     const art = `<svg viewBox="0 0 400 230" role="img" aria-label="Wine bottles in front of a rising price line">
       <defs><linearGradient id="gl" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".35"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient></defs>
@@ -178,7 +187,7 @@
         <div class="row2"><a class="btn ghost" href="#login">Log in</a><button class="btn ghost" id="demo">Try the demo</button></div>
         <p class="fine">Prototype. All prices and projections are illustrative estimates.</p>
       </div></div></div>`;
-    $('#demo').onclick = async () => { await St.demo(); toast('Welcome! You are using the demo account.'); go('home'); };
+    $('#demo').onclick = () => startDemo();
   };
 
   function authForm(kind) {
@@ -197,7 +206,7 @@
         </form>
         <p class="muted small" style="text-align:center">${isUp ? 'Already have an account? <a href="#login">Log in</a>' : 'New here? <a href="#signup">Create an account</a>'} · <button class="link" id="demo2" style="display:inline;min-height:0">Try the demo</button></p>
       </div>`);
-    $('#demo2').onclick = async () => { await St.demo(); go('home'); };
+    $('#demo2').onclick = () => startDemo();
     $('#f').onsubmit = async e => {
       e.preventDefault();
       const f = e.target, err = $('#err');
@@ -209,7 +218,8 @@
       if (!isUp && !v.password) return fail('Please enter your password.');
       if (isUp && !v.ack) return fail('Please confirm that you understand the estimates are indicative.');
       try {
-        if (isUp) { await St.signUp(v); UI.ob = 0; go('onboarding'); }
+        resetUI();
+        if (isUp) { await St.signUp(v); go('onboarding'); }
         else { await St.logIn(v.email, v.password); toast('Welcome back, ' + St.user.name.split(' ')[0] + '.'); go('home'); }
       } catch (ex) { fail(ex.message); }
     };
@@ -313,7 +323,7 @@
         <div class="cards-x">${D.LEARN.map(l => `<a class="learn" href="#learn-${l.id}"><span class="muted small">${l.mins} min read</span><b>${esc(l.title)}</b><span class="muted small">${esc(l.body[0].slice(0, 80))}…</span></a>`).join('')}</div>
       </section>
       ${disclaimer}`);
-    C.line($('#idxchart'), { series: ser, fmt: v => v.toFixed(0), tickFmt: v => String(Math.round(v)), label: 'Fine Wine Index over ' + UI.homeRange + ' years' });
+    cleanup.push(C.line($('#idxchart'), { series: ser, fmt: v => v.toFixed(0), tickFmt: v => String(Math.round(v)), label: 'Fine Wine Index over ' + UI.homeRange + ' years' }).destroy);
     $$('[data-hr]').forEach(b => b.onclick = () => { UI.homeRange = +b.dataset.hr; render.keepScroll = true; render(); });
     $$('[data-region]').forEach(a => a.onclick = () => { Object.assign(UI.search, { region: a.dataset.region, grape: 'All', vint: 'All', type: 'All', q: '' }); });
   };
@@ -446,7 +456,7 @@
         <a class="btn ghost" href="#cellar-add-${w.id}">I already own this: add to cellar</a>
       </div>
       ${disclaimer}`);
-    C.line($('#wchart'), { series: sub, label: `${w.name} ${w.vintage} price per bottle` });
+    cleanup.push(C.line($('#wchart'), { series: sub, label: `${w.name} ${w.vintage} price per bottle` }).destroy);
     $$('[data-rg]').forEach(x => x.onclick = () => { UI.wineRange = x.dataset.rg; render.keepScroll = true; render(); });
     const fr = $('#from'), to = $('#to');
     if (fr) fr.onchange = () => { UI.from = +fr.value; if (UI.to <= UI.from) UI.to = Math.min(2026, UI.from + 1); render.keepScroll = true; render(); };
@@ -621,7 +631,7 @@
     const pre = $('[data-pre]'); if (pre) pre.onclick = () => { UI.deliverPre = i.id; };
     $('#del').onclick = () => confirmSheet('Remove this wine?', `${itemName(i)} ${itemVint(i)} (${plural(i.qty, 'bottle')}) will be removed from your cellar.`, 'Remove', () => {
       St.data.cellar = St.data.cellar.filter(x => x.id !== i.id);
-      St.data.sales = St.data.sales.filter(s => s.item !== i.id || s.stage >= 3); St.save(); toast('Removed from your cellar.'); go('cellar');
+      St.data.sales = St.data.sales.filter(s => s.item !== i.id || s.stage >= 2); St.save(); toast('Removed from your cellar.'); go('cellar');
     }, true);
   };
 
@@ -631,7 +641,7 @@
     const items = owned().filter(i => locOf(i.loc).deliver && i.qty - (i.listed || 0) > 0);
     const sel = UI.dsel || (UI.dsel = {});
     if (UI.deliverPre) { sel[UI.deliverPre] = Math.max(1, sel[UI.deliverPre] || 0); UI.deliverPre = null; }
-    for (const k in sel) if (!items.find(i => i.id === k)) delete sel[k];
+    for (const k in sel) { const it = items.find(i => i.id === k); if (!it) delete sel[k]; else sel[k] = Math.max(0, Math.min(sel[k], it.qty - (it.listed || 0))); }
     const a = St.user.address || {};
     if (UI.dspeed == null) UI.dspeed = 'std';
     const draw = () => {
@@ -671,16 +681,19 @@
     $$('[data-sp]').forEach(b => b.onclick = () => { UI.dspeed = b.dataset.sp; $$('[data-sp]').forEach(x => { x.classList.toggle('on', x === b); x.setAttribute('aria-checked', x === b); }); draw(); });
     draw();
     $('#dgo').onclick = () => {
+      if ($('#dgo').disabled) return;
       const v = Object.fromEntries(new FormData($('#addr'))), err = $('#err');
       if (!String(v.line).trim() || !String(v.zip).trim() || !String(v.city).trim()) { err.textContent = 'Please complete the delivery address.'; err.hidden = false; $('#addr [name=line]').focus(); return; }
       St.user.address = { line: v.line.trim(), zip: v.zip.trim(), city: v.city.trim(), country: v.country }; St.saveUser();
       const lines = [];
       for (const i of items) {
-        const q = sel[i.id] || 0; if (!q) continue;
-        lines.push({ wine: i.wine, custom: i.custom || null, qty: q, from: i.loc, paid: i.paid, boughtT: i.boughtT });
+        const q = Math.min(sel[i.id] || 0, i.qty - (i.listed || 0)); if (q <= 0) continue;
+        lines.push({ src: i.id, wine: i.wine, custom: i.custom || null, qty: q, from: i.loc, paid: i.paid, boughtT: i.boughtT, bin: i.bin, note: i.note, rating: i.rating });
         i.qty -= q;
       }
-      St.data.cellar = St.data.cellar.filter(i => i.qty > 0);
+      if (!lines.length) { err.textContent = 'Please choose at least one bottle.'; err.hidden = false; return; }
+      $('#dgo').disabled = true;
+      // Emptied rows stay (hidden, qty 0) so a cancelled delivery can return bottles to them.
       St.data.deliveries.unshift({ id: St.uid(), created: Date.now(), stage: 0, speed: UI.dspeed, lines, address: St.user.address });
       St.save(); UI.dsel = {};
       toast('Delivery requested. You can follow it under Deliveries.'); go('deliveries');
@@ -704,13 +717,17 @@
     const find = id => St.data.deliveries.find(x => x.id === id);
     $$('[data-next]').forEach(b => b.onclick = () => { const d = find(b.dataset.next); d.stage = Math.min(3, d.stage + 1); St.save(); render.keepScroll = true; render(); });
     $$('[data-cancel]').forEach(b => b.onclick = () => confirmSheet('Cancel this delivery?', 'The bottles go back to where they were stored.', 'Cancel delivery', () => {
-      const d = find(b.dataset.cancel);
-      d.lines.forEach(l => St.data.cellar.unshift({ id: St.uid(), wine: l.wine, custom: l.custom, qty: l.qty, paid: l.paid, boughtT: l.boughtT, loc: l.from, bin: '', rating: 0, note: '', listed: 0 }));
+      const d = find(b.dataset.cancel); if (!d || d.stage !== 0) return;
+      d.lines.forEach(l => {
+        const src = l.src && St.data.cellar.find(x => x.id === l.src);
+        if (src) src.qty += l.qty;
+        else St.data.cellar.unshift({ id: St.uid(), wine: l.wine, custom: l.custom, qty: l.qty, paid: l.paid, boughtT: l.boughtT, loc: l.from, bin: l.bin || '', rating: l.rating || 0, note: l.note || '', listed: 0 });
+      });
       St.data.deliveries = St.data.deliveries.filter(x => x !== d); St.save(); toast('Delivery cancelled.'); render.keepScroll = true; render();
     }, true));
     $$('[data-recv]').forEach(b => b.onclick = () => {
-      const d = find(b.dataset.recv); d.stage = 4;
-      d.lines.forEach(l => St.data.cellar.unshift({ id: St.uid(), wine: l.wine, custom: l.custom, qty: l.qty, paid: l.paid, boughtT: l.boughtT, loc: 'home', bin: 'Just delivered', rating: 0, note: '', listed: 0 }));
+      const d = find(b.dataset.recv); if (!d || d.stage !== 3) return; d.stage = 4;
+      d.lines.forEach(l => St.data.cellar.unshift({ id: St.uid(), wine: l.wine, custom: l.custom, qty: l.qty, paid: l.paid, boughtT: l.boughtT, loc: 'home', bin: 'Just delivered', rating: l.rating || 0, note: l.note || '', listed: 0 }));
       St.save(); toast('Enjoy! The bottles are now in your home cellar.'); render.keepScroll = true; render();
     });
   };
@@ -764,7 +781,7 @@
       </section>
       <section class="sec">
         <h2>By region</h2>
-        <div class="bars">${regs.map(([r, v]) => `<div class="bar"><span>${esc(r)}</span><span class="track"><span class="fill" style="width:${(v / T.value * 100).toFixed(1)}%"></span></span><span class="v">${Math.round(v / T.value * 100)}%</span></div>`).join('')}</div>
+        <div class="bars">${regs.map(([r, v]) => { const sh = T.value > 0 ? v / T.value : 0; return `<div class="bar"><span>${esc(r)}</span><span class="track"><span class="fill" style="width:${(sh * 100).toFixed(1)}%"></span></span><span class="v">${Math.round(sh * 100)}%</span></div>`; }).join('')}</div>
       </section>
       ${sales.length ? `<section class="sec"><h2>Sell requests</h2><div class="form">${sales.map(saleCard).join('')}</div></section>` : ''}
       <section class="sec">
@@ -779,7 +796,7 @@
       ${disclaimer}`);
     if (hist.length > 1) {
       const pi = UI.pfShow !== 'all' ? focus[0] : null;
-      C.line($('#pchart'), { series: hist, proj, cost: pi ? pi.paid * pi.qty : null, label: 'Estimated portfolio value with 10-year projected range' });
+      cleanup.push(C.line($('#pchart'), { series: hist, proj, cost: pi ? pi.paid * pi.qty : null, label: 'Estimated portfolio value with 10-year projected range' }).destroy);
     }
     $('#show').onchange = e => { UI.pfShow = e.target.value; render.keepScroll = true; render(); };
     $$('[data-pr]').forEach(b => b.onclick = () => { UI.pfRange = b.dataset.pr; render.keepScroll = true; render(); });
@@ -847,6 +864,8 @@
       $$('[data-q]').forEach(b => b.onclick = () => { qty = Math.max(1, Math.min(free, qty + +b.dataset.q)); draw(); });
       $$('[data-r]').forEach(b => b.onclick = () => { routeK = b.dataset.r; draw(); });
       $('#list').onclick = () => {
+        if ($('#list').disabled || qty > i.qty - (i.listed || 0)) return;
+        $('#list').disabled = true;
         i.listed = (i.listed || 0) + qty;
         St.data.sales.unshift({ id: St.uid(), item: i.id, wine: w.id, name: `${w.name} ${w.vintage}`, qty, route: routeK, net: Math.round(net), stage: 0, created: Date.now() });
         St.save(); toast('Sell request placed. Follow it on your portfolio.'); go('portfolio');
@@ -917,8 +936,8 @@
     shell({ title: g.name, back: 'community', tabs: false, right: joined ? `<button class="btn sm ghost" id="leave" style="min-height:40px">Leave</button>` : '<span style="width:44px"></span>' }, `
       <p class="muted small" style="margin:6px 0 2px">${esc(g.topic)} · ${(g.members || 1).toLocaleString('en-GB')} members</p>
       <p style="margin-bottom:14px">${esc(g.desc)}</p>
-      <div class="chat" id="chat" aria-live="polite">${all.length ? all.map(m => `<div class="msg ${m.who === me && m.mine ? 'me' : ''}">${m.mine ? '' : `<span class="who">${esc(m.who)}</span>`}${esc(m.text)}<time>${time(m.at)}</time></div>`).join('') : '<p class="muted">No messages yet. Say hello!</p>'}
-      <div class="typing" id="typing" hidden></div></div>
+      <div class="chat" id="chat" aria-live="polite">${all.length ? all.map(m => `<div class="msg ${m.mine ? 'me' : ''}">${m.mine ? '' : `<span class="who">${esc(m.who)}</span>`}${esc(m.text)}<time>${time(m.at)}</time></div>`).join('') : '<p class="muted">No messages yet. Say hello!</p>'}
+      <div class="typing" id="typing" ${UI.typing && UI.typing[id] ? '' : 'hidden'}>${UI.typing && UI.typing[id] ? esc(UI.typing[id]) + ' is typing…' : ''}</div></div>
       ${joined ? `<form class="composer" id="comp"><input type="text" id="msg" placeholder="Message the group" aria-label="Message" maxlength="500" autocomplete="off" enterkeyhint="send"><button type="submit" aria-label="Send">${I.send}</button></form>`
         : `<div class="composer"><button class="btn" id="join" style="width:100%;height:auto;border-radius:14px">Join this group to chat</button></div>`}`);
     window.scrollTo(0, document.body.scrollHeight); render.keepScroll = true;
@@ -929,14 +948,16 @@
       e.preventDefault();
       const txt = $('#msg').value.trim(); if (!txt) return;
       (St.data.messages[id] = St.data.messages[id] || []).push({ who: me, text: txt, at: Date.now(), mine: true }); St.save();
-      render.keepScroll = true; render(); $('#msg').focus();
-      const typing = $('#typing'); const who = D.MEMBERS[Math.floor(Math.random() * D.MEMBERS.length)];
-      if (typing) { typing.textContent = who + ' is typing…'; typing.hidden = false; window.scrollTo(0, document.body.scrollHeight); }
-      const tm = setTimeout(() => {
-        (St.data.messages[id] = St.data.messages[id] || []).push({ who, text: D.BOT_REPLIES[Math.floor(Math.random() * D.BOT_REPLIES.length)], at: Date.now() }); St.save();
-        if (route().name === 'group' && route().id === id) { const had = $('#msg') && $('#msg').value; render.keepScroll = true; render(); if (had && $('#msg')) $('#msg').value = had; window.scrollTo(0, document.body.scrollHeight); }
+      const who = D.MEMBERS[Math.floor(Math.random() * D.MEMBERS.length)];
+      UI.typing = UI.typing || {}; UI.typing[id] = who;
+      render.keepScroll = true; render(); $('#msg') && $('#msg').focus(); window.scrollTo(0, document.body.scrollHeight);
+      const data = St.data; // reply belongs to this account even if the user navigates away
+      setTimeout(() => {
+        if (St.data !== data) return; // logged out or switched account meanwhile
+        (data.messages[id] = data.messages[id] || []).push({ who, text: D.BOT_REPLIES[Math.floor(Math.random() * D.BOT_REPLIES.length)], at: Date.now() }); St.save();
+        if (UI.typing[id] === who) delete UI.typing[id];
+        if (route().name === 'group' && route().id === id && !$('#sheet')) { const inp = $('#msg'), had = inp && inp.value, foc = document.activeElement === inp; render.keepScroll = true; render(); const n = $('#msg'); if (n) { if (had) n.value = had; if (foc) n.focus(); } window.scrollTo(0, document.body.scrollHeight); }
       }, 1600);
-      cleanup.push(() => clearTimeout(tm));
     };
   };
   function groupNew() {
@@ -986,10 +1007,10 @@
       u.name = n; u.address = { ...a, line: $('#aline').value.trim(), zip: $('#azip').value.trim(), city: $('#acity').value.trim(), country: a.country || 'Germany' };
       $$('[data-pk]').forEach(s => { p[s.dataset.pk] = +s.value; }); St.saveUser(); toast('Profile saved.'); render.keepScroll = true; render();
     };
-    $('#sample').onclick = () => { St.loadSample(); toast('Sample cellar loaded.'); go('cellar'); };
+    $('#sample').onclick = () => { if (St.loadSample()) { toast('Sample cellar loaded.'); go('cellar'); } else toast('The sample cellar is already loaded.'); };
     $('#reset').onclick = () => confirmSheet('Clear your cellar and activity?', 'Your wines, deliveries, sell requests, follows and messages on this device will be removed. Your account stays.', 'Clear everything', () => { St.resetData(false); toast('Cleared.'); go('home'); }, true);
-    $('#out').onclick = () => { St.logOut(); toast('You are logged out.'); go('welcome'); };
-    $('#delacc').onclick = () => confirmSheet('Delete your account?', 'Your account and all its data will be removed from this device. This cannot be undone.', 'Delete account', () => { St.deleteAccount(); toast('Account deleted.'); go('welcome'); }, true);
+    $('#out').onclick = () => { St.logOut(); resetUI(); toast('You are logged out.'); go('welcome'); };
+    $('#delacc').onclick = () => confirmSheet('Delete your account?', 'Your account and all its data will be removed from this device. This cannot be undone.', 'Delete account', () => { St.deleteAccount(); resetUI(); toast('Account deleted.'); go('welcome'); }, true);
   };
 
   VIEWS.notfound = msg => {

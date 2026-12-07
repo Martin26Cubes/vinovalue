@@ -8,7 +8,8 @@ DirectoryIndex index.html
   RewriteCond %{HTTPS} !=on
   RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
   # Never serve repository or test files
-  RewriteRule ^(\.git|tests|node_modules|package\.json|package-lock\.json|README\.md|DEPLOY\.md)(/|$) - [F,L]
+  RewriteRule (^|/)\.(?!well-known/) - [F,L]
+  RewriteRule ^(tests|node_modules|package\.json|package-lock\.json|README\.md|DEPLOY\.md)(/|$) - [F,L]
 </IfModule>
 
 <IfModule mod_headers.c>
