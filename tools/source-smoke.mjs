@@ -85,13 +85,9 @@ await test('MD-2', 'Wikidata: LWIN / VIVC / eAmbrosia external-ID properties',
   sparql('SELECT ?p ?l WHERE { ?p a wikibase:Property; rdfs:label ?l. FILTER(LANG(?l)="en") FILTER(CONTAINS(LCASE(?l),"lwin") || CONTAINS(LCASE(?l),"vivc") || CONTAINS(LCASE(?l),"eambrosia") || CONTAINS(LCASE(?l),"wine-searcher") || CONTAINS(LCASE(?l),"vivino")) }'),
   (r) => JSON.parse(r.text).results.bindings.map((b) => `${b.p.value.split('/').pop()} ${b.l.value}`).join('; ') || 'none found', { accept: 'application/sparql-results+json', timeout: 70000 });
 
-await test('MD-2b', 'Wikidata: grape varieties with a VIVC ID (P3904), wineries with eAmbrosia-linked appellation',
+await test('MD-2b', 'Wikidata: items with VIVC grape ID (P3904) and eAmbrosia ID (P9854)',
   sparql('SELECT (COUNT(DISTINCT ?g) AS ?grapes) (COUNT(DISTINCT ?a) AS ?gis) WHERE { { ?g wdt:P3904 ?v } UNION { ?a wdt:P9854 ?e } }'),
   (r) => { const b = JSON.parse(r.text).results.bindings[0]; return `${b.grapes.value} items with VIVC ID; ${b.gis.value} items with eAmbrosia ID`; }, { accept: 'application/sparql-results+json', timeout: 70000 });
-
-await test('MD-2c', 'Wikidata: 1855 Bordeaux classed growths reachable (Q-items with "Grand Cru Classé" in a heritage/classification)',
-  sparql('SELECT (COUNT(DISTINCT ?w) AS ?n) WHERE { ?w wdt:P31/wdt:P279* wd:Q156362; wdt:P131* wd:Q1479 }'),
-  (r) => `wineries located in Gironde (Q1479 subtree): ${JSON.parse(r.text).results.bindings[0].n.value}`, { accept: 'application/sparql-results+json', timeout: 70000 });
 
 await test('MD-3', 'UC Davis AVA boundaries (GeoJSON, CC0)',
   'https://raw.githubusercontent.com/UCDavisLibrary/ava/master/avas_aggregated_files/avas.geojson',
