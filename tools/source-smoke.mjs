@@ -101,6 +101,7 @@ await test('NW-1', 'GDELT DOC 2.0 article list',
   'http://api.gdeltproject.org/api/v2/doc/doc?query=%22wine%20investment%22&mode=artlist&format=json&maxrecords=5&timespan=1m',
   (r) => (JSON.parse(r.text).articles || []).map((a) => `${a.domain} (${a.language})`).join('; ') || 'no articles');
 
+await sleep(6000); // GDELT asks for at most one request every 5 s
 await test('NW-2', 'GDELT DOC 2.0 volume timeline (German)',
   'http://api.gdeltproject.org/api/v2/doc/doc?query=(Weininvestment%20OR%20%22Wein%20als%20Geldanlage%22)%20sourcelang:german&mode=timelinevol&format=json&timespan=3m',
   (r) => { const s = JSON.parse(r.text).timeline?.[0]?.data || []; return `${s.length} daily points, max ${Math.max(...s.map((x) => x.value))}`; });
