@@ -1,0 +1,21 @@
+name: Data source smoke test
+on:
+  workflow_dispatch:
+  push:
+    paths: ['tools/source-smoke.mjs', '.github/workflows/source-smoke.yml']
+  schedule:
+    - cron: '17 6 * * 1'   # weekly, Monday 06:17 UTC
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '20' }
+      - run: node tools/source-smoke.mjs --out source-smoke.md
+      - run: cat source-smoke.md >> "$GITHUB_STEP_SUMMARY"
+        if: always()
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: source-smoke, path: source-smoke.md }
