@@ -31,6 +31,19 @@
     tag: ic('<path d="M3 12V4h8l10 10-8 8z"/><circle cx="7.5" cy="8.5" r="1.5"/>')
   };
   const bottleIcon = type => `<span class="bottle ${esc(type || 'Red')}">${I.bottle}</span>`;
+  const PH = window.VV_PHOTOS || {};
+  /** Thumbnail: the wine's photo when we have a licensed one, otherwise the bottle icon. */
+  const thumb = (wineId, type) => {
+    const p = wineId && PH[wineId];
+    return p ? `<span class="bottle photo"><img src="${esc(p.src)}" alt="" loading="lazy" decoding="async"></span>` : bottleIcon(type);
+  };
+  // Broken photo: fall back to the icon (no inline handlers, so the CSP can forbid inline script).
+  document.addEventListener('error', e => {
+    const img = e.target; if (!(img instanceof HTMLImageElement)) return;
+    const fig = img.closest('.winephoto'); if (fig) return fig.remove();
+    const b = img.closest('.bottle.photo'); if (b) { b.classList.remove('photo'); b.innerHTML = I.bottle; }
+  }, true);
+  const credit = p => `Photo: ${esc(p.author)}, ${esc(p.license)}, via Wikimedia Commons`;
 
   /* ---------- UI state (not persisted) ---------- */
   const UI = {
@@ -339,7 +352,7 @@
   const VINTS = [['All', 'Vintage'], ['pre1980', 'Before 1980'], ['1980', '1980s'], ['1990', '1990s'], ['2000', '2000s'], ['2010', '2010s'], ['2020', '2020s']];
   function wineRow(w) {
     const p = UI.search.period, c = D.change(w.id, p), s = D.series(w.id);
-    return `<a class="item" href="#wine-${w.id}">${bottleIcon(w.type)}
+    return `<a class="item" href="#wine-${w.id}">${thumb(w.id, w.type)}
       <div class="main"><div class="nm">${esc(w.name)} ${w.vintage}</div><div class="sub">${esc(w.producer === w.name ? w.appellation : w.producer)} · ${esc(w.region)}</div></div>
       ${C.spark(s.slice(-Math.min(s.length, p + 1)), 56, 24)}
       <div class="rt"><b>${eur(w.price)}</b><small class="${cls(c)}">${c == null ? 'n/a' : pct(c, 0)}</small></div></a>`;
@@ -415,7 +428,8 @@
     const in10 = r => w.price * Math.pow(1 + r, 10);
     const years = []; for (let y = firstY; y <= 2026; y++) years.push(y);
     shell({ title: w.name + ' ' + w.vintage, back: 'search', right: `<button class="ib" id="watch" aria-pressed="${watching}" aria-label="${watching ? 'Remove from watchlist' : 'Add to watchlist'}" style="color:var(--gold)">${I.star(watching)}</button>` }, `
-      <div style="display:flex;gap:14px;align-items:flex-start;margin-top:6px">${bottleIcon(w.type)}
+      ${PH[w.id] ? `<figure class="winephoto"><img src="${esc(PH[w.id].src)}" alt="Bottle of ${esc(w.name)}" decoding="async"><figcaption>${PH[w.id].vintage && PH[w.id].vintage !== w.vintage ? `Shown: ${esc(PH[w.id].vintage)} vintage. ` : ''}${credit(PH[w.id])} · <a href="#credits">Credits</a></figcaption></figure>` : ''}
+      <div style="display:flex;gap:14px;align-items:flex-start;margin-top:6px">${PH[w.id] ? '' : bottleIcon(w.type)}
         <div><h1 style="font-size:30px">${esc(w.name)} <span class="num">${w.vintage}</span></h1>
         <p class="muted" style="margin-top:4px">${esc(w.producer)} · ${esc(w.appellation)}, ${esc(w.region)}</p></div></div>
       <div class="pills" style="margin-top:12px"><span class="pill">${esc(w.type)}</span><span class="pill grey">${esc(w.grape)}</span><span class="pill gold">${w.score} pts</span><span class="pill grey">${esc(w.liquidity)} liquidity</span></div>
@@ -510,7 +524,7 @@
       const its = shown.filter(i => i.loc === l.id); if (!its.length) return '';
       return `<section class="sec" style="gap:2px"><div class="sec-h"><h3>${esc(l.name)}</h3><span class="muted small">${plural(counts[l.id], 'bottle')}</span></div>
         <p class="small muted">${esc(l.desc)}</p>
-        <div class="list">${its.map(i => `<a class="item" href="#bottle-${i.id}">${bottleIcon(itemType(i))}
+        <div class="list">${its.map(i => `<a class="item" href="#bottle-${i.id}">${thumb(i.wine, itemType(i))}
           <div class="main"><div class="nm">${esc(itemName(i))} ${esc(itemVint(i))}</div><div class="sub">${plural(i.qty, 'bottle')}${i.bin ? ' · ' + esc(i.bin) : ''}${i.listed ? ' · ' + i.listed + ' listed for sale' : ''}</div>
           ${i.rating ? `<div class="stars" aria-label="${i.rating} of 5 stars" style="color:var(--gold);gap:0">${'★'.repeat(i.rating)}</div>` : ''}</div>
           <div class="rt"><b>${eur(unitValue(i) * i.qty)}</b><small class="muted">${eur(unitValue(i))}/btl</small></div></a>`).join('')}</div></section>`;
@@ -543,7 +557,7 @@
       const draw = () => {
         const q = $('#q').value.trim().toLowerCase();
         const ws = D.WINES.filter(w => !q || (w.name + ' ' + w.producer + ' ' + w.vintage + ' ' + w.region).toLowerCase().includes(q)).slice(0, 30);
-        $('#res').innerHTML = ws.map(w => `<a class="item" href="#cellar-add-${w.id}">${bottleIcon(w.type)}<div class="main"><div class="nm">${esc(w.name)} ${w.vintage}</div><div class="sub">${esc(w.region)} · ${esc(w.grape)}</div></div><div class="rt"><b>${eur(w.price)}</b></div></a>`).join('') || `<p class="muted" style="padding:16px 0">No match. Add it by hand below.</p>`;
+        $('#res').innerHTML = ws.map(w => `<a class="item" href="#cellar-add-${w.id}">${thumb(w.id, w.type)}<div class="main"><div class="nm">${esc(w.name)} ${w.vintage}</div><div class="sub">${esc(w.region)} · ${esc(w.grape)}</div></div><div class="rt"><b>${eur(w.price)}</b></div></a>`).join('') || `<p class="muted" style="padding:16px 0">No match. Add it by hand below.</p>`;
       };
       $('#q').oninput = draw; draw();
       return;
@@ -553,7 +567,7 @@
     if (!custom && !w) return VIEWS.notfound();
     const mo = d => { const y = D.yearOf(d), m = (d % 12) + 1; return `${y}-${String(m).padStart(2, '0')}`; };
     shell({ title: custom ? 'Add your own wine' : 'Add to cellar', back: 'cellar-add-new', tabs: false }, `
-      ${w ? `<div class="item" style="border:0">${bottleIcon(w.type)}<div class="main"><div class="nm">${esc(w.name)} ${w.vintage}</div><div class="sub">${esc(w.producer)} · ${esc(w.region)}</div></div><div class="rt"><b>${eur(w.price)}</b><small class="muted">today</small></div></div>` : ''}
+      ${w ? `<div class="item" style="border:0">${thumb(w.id, w.type)}<div class="main"><div class="nm">${esc(w.name)} ${w.vintage}</div><div class="sub">${esc(w.producer)} · ${esc(w.region)}</div></div><div class="rt"><b>${eur(w.price)}</b><small class="muted">today</small></div></div>` : ''}
       <form id="f" class="form" novalidate style="margin-top:8px">
         ${custom ? `<label class="field">Wine name<input type="text" name="name" required maxlength="80" placeholder="e.g. Barolo Cannubi"></label>
           <div class="row2"><label class="field">Producer<input type="text" name="producer" maxlength="60"></label><label class="field">Vintage<input type="number" name="vintage" inputmode="numeric" min="1900" max="2026" placeholder="2018"></label></div>
@@ -592,7 +606,7 @@
     const w = wineOf(i), L = locOf(i.loc), uv = unitValue(i), val = uv * i.qty, gain = val - i.paid * i.qty;
     const free = i.qty - (i.listed || 0);
     shell({ title: 'In your cellar', back: 'cellar' }, `
-      <div style="display:flex;gap:14px;align-items:flex-start;margin-top:6px">${bottleIcon(itemType(i))}
+      <div style="display:flex;gap:14px;align-items:flex-start;margin-top:6px">${thumb(i.wine, itemType(i))}
         <div><h1 style="font-size:28px">${esc(itemName(i))} <span class="num">${esc(itemVint(i))}</span></h1>
         <p class="muted" style="margin-top:4px">${w ? esc(w.producer) + ' · ' + esc(w.region) : esc([i.custom.producer, i.custom.region].filter(Boolean).join(' · ') || 'Your own entry')}</p></div></div>
       <div class="stars" role="group" aria-label="Your rating" style="margin-top:8px">${[1, 2, 3, 4, 5].map(n => `<button data-star="${n}" aria-label="Rate ${n} of 5" aria-pressed="${i.rating >= n}">${I.star(i.rating >= n)}</button>`).join('')}</div>
@@ -660,7 +674,7 @@
     shell({ title: 'Request delivery', back: 'cellar', tabs: false }, items.length ? `
       <h1 style="font-size:30px;margin-top:6px">Which bottles should we bring?</h1>
       <p class="lead" style="margin:6px 0 10px">From your bonded warehouse or merchant storage to your door.</p>
-      <div class="list">${items.map(i => `<div class="item">${bottleIcon(itemType(i))}<div class="main"><div class="nm">${esc(itemName(i))} ${esc(itemVint(i))}</div><div class="sub">${esc(locOf(i.loc).short)} · ${i.qty - (i.listed || 0)} available</div></div>
+      <div class="list">${items.map(i => `<div class="item">${thumb(i.wine, itemType(i))}<div class="main"><div class="nm">${esc(itemName(i))} ${esc(itemVint(i))}</div><div class="sub">${esc(locOf(i.loc).short)} · ${i.qty - (i.listed || 0)} available</div></div>
         <div class="stepper"><button data-st="-1" data-id="${i.id}" aria-label="One bottle fewer">−</button><output>${sel[i.id] || 0}</output><button data-st="1" data-id="${i.id}" aria-label="One more bottle">+</button></div></div>`).join('')}</div>
       <section class="sec"><h3>Deliver to</h3>
         <form id="addr" class="form" novalidate>
@@ -788,7 +802,7 @@
         <h2>Holdings</h2>
         <div class="list">${items.map(i => {
           const v = unitValue(i) * i.qty, g = v / (i.paid * i.qty || 1) - 1, free = i.qty - (i.listed || 0);
-          return `<div class="item"><a href="#bottle-${i.id}" style="display:flex;gap:12px;align-items:center;flex:1;min-width:0;text-decoration:none;color:inherit">${bottleIcon(itemType(i))}
+          return `<div class="item"><a href="#bottle-${i.id}" style="display:flex;gap:12px;align-items:center;flex:1;min-width:0;text-decoration:none;color:inherit">${thumb(i.wine, itemType(i))}
             <div class="main"><div class="nm">${esc(itemName(i))} ${esc(itemVint(i))}</div><div class="sub">${i.qty} × ${eur(unitValue(i))} · <span class="${cls(g)}">${pct(g, 0)}</span></div></div></a>
             <div class="rt"><b>${eur(v)}</b>${i.wine ? (free > 0 ? `<a class="btn sm soft" href="#sell-${i.id}" style="min-height:36px;padding:4px 12px;font-size:14px">Sell</a>` : '<small class="muted">Listed</small>') : '<small class="muted">No market data</small>'}</div></div>`;
         }).join('')}</div>
@@ -1000,6 +1014,7 @@
         <button class="btn ghost" id="sample">Load the sample cellar</button>
         <button class="btn ghost" id="reset">Clear my cellar and activity</button>
       </section>
+      <a class="link" href="#credits">Photo credits</a>
       <section class="sec"><button class="btn soft" id="out">Log out</button><button class="btn danger" id="delacc">Delete account</button></section>
       ${disclaimer}`);
     $('#save').onclick = () => {
@@ -1011,6 +1026,13 @@
     $('#reset').onclick = () => confirmSheet('Clear your cellar and activity?', 'Your wines, deliveries, sell requests, follows and messages on this device will be removed. Your account stays.', 'Clear everything', () => { St.resetData(false); toast('Cleared.'); go('home'); }, true);
     $('#out').onclick = () => { St.logOut(); resetUI(); toast('You are logged out.'); go('welcome'); };
     $('#delacc').onclick = () => confirmSheet('Delete your account?', 'Your account and all its data will be removed from this device. This cannot be undone.', 'Delete account', () => { St.deleteAccount(); resetUI(); toast('Account deleted.'); go('welcome'); }, true);
+  };
+
+  VIEWS.credits = () => {
+    const rows = D.WINES.filter(w => PH[w.id]).map(w => { const p = PH[w.id]; return `<div class="item">${thumb(w.id, w.type)}<div class="main"><div class="nm">${esc(w.name)} ${w.vintage}</div>
+      <div class="sub" style="white-space:normal">${p.vintage && p.vintage !== w.vintage ? 'Photo shows the ' + esc(p.vintage) + ' vintage. ' : ''}${esc(p.author)} · <a href="${esc(p.licenseUrl || p.page)}" rel="noopener" target="_blank">${esc(p.license)}</a> · <a href="${esc(p.page)}" rel="noopener" target="_blank">Source</a></div></div></div>`; }).join('');
+    shell({ title: 'Photo credits', back: 'profile' }, `<p class="lead" style="margin:6px 0 10px">Wine photos come from Wikimedia Commons under free licences. Many show a different vintage from the one listed. Wines without a free photo show a bottle icon. Photos were resized and cropped.</p>
+      ${rows ? `<div class="list">${rows}</div>` : '<p class="muted">No photos are loaded.</p>'}`);
   };
 
   VIEWS.notfound = msg => {

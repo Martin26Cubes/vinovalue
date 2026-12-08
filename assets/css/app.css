@@ -175,6 +175,11 @@ input:focus,select:focus,textarea:focus{outline:2px solid var(--claret);outline-
 .bottle.Sparkling,.bottle.White{color:var(--gold);background:color-mix(in srgb,var(--gold) 14%,transparent)}
 .bottle.Sweet,.bottle.Fortified{color:#a0522d;background:color-mix(in srgb,#a0522d 14%,transparent)}
 .bottle svg{width:14px;height:36px}
+.bottle.photo{background:#fff;border:1px solid var(--line);overflow:hidden;padding:0}
+.bottle.photo img{width:100%;height:100%;object-fit:cover;object-position:center 30%;display:block}
+.winephoto{margin:8px -18px 0;background:linear-gradient(var(--bg2),var(--bg));display:flex;flex-direction:column;align-items:center}
+.winephoto img{height:260px;max-width:100%;object-fit:contain;display:block}
+.winephoto figcaption{font-size:12px;color:var(--muted);padding:6px 18px 0;text-align:center}
 .bars{display:flex;flex-direction:column;gap:10px}
 .bar{display:grid;grid-template-columns:96px minmax(0,1fr) 62px;gap:10px;align-items:center;font-size:14px;width:100%;min-height:32px;text-decoration:none;color:inherit}
 .bar .track{height:12px;border-radius:6px;background:var(--bg2);position:relative;overflow:hidden}
