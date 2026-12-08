@@ -35,7 +35,7 @@
   /** Thumbnail: the wine's photo when we have a licensed one, otherwise the bottle icon. */
   const thumb = (wineId, type) => {
     const p = wineId && PH[wineId];
-    return p ? `<span class="bottle photo"><img src="${esc(p.src)}" alt="" loading="lazy" decoding="async"></span>` : bottleIcon(type);
+    return p ? `<span class="bottle photo"><img src="${esc(p.thumb || p.src)}" alt="" loading="lazy" decoding="async"></span>` : bottleIcon(type);
   };
   // Broken photo: fall back to the icon (no inline handlers, so the CSP can forbid inline script).
   document.addEventListener('error', e => {
@@ -428,7 +428,7 @@
     const in10 = r => w.price * Math.pow(1 + r, 10);
     const years = []; for (let y = firstY; y <= 2026; y++) years.push(y);
     shell({ title: w.name + ' ' + w.vintage, back: 'search', right: `<button class="ib" id="watch" aria-pressed="${watching}" aria-label="${watching ? 'Remove from watchlist' : 'Add to watchlist'}" style="color:var(--gold)">${I.star(watching)}</button>` }, `
-      ${PH[w.id] ? `<figure class="winephoto"><img src="${esc(PH[w.id].src)}" alt="Bottle of ${esc(w.name)}" decoding="async"><figcaption>${PH[w.id].vintage && PH[w.id].vintage !== w.vintage ? `Shown: ${esc(PH[w.id].vintage)} vintage. ` : ''}${credit(PH[w.id])} · <a href="#credits">Credits</a></figcaption></figure>` : ''}
+      ${PH[w.id] ? `<figure class="winephoto"><img src="${esc(PH[w.id].src)}" alt="Bottle of ${esc(w.name)}" decoding="async"><figcaption>${PH[w.id].shows ? `Shown: ${esc(PH[w.id].shows)}, from the same producer. ` : PH[w.id].vintage && PH[w.id].vintage !== w.vintage ? `Shown: ${esc(PH[w.id].vintage)} vintage. ` : !PH[w.id].vintage ? 'Vintage shown may differ. ' : ''}${credit(PH[w.id])} · <a href="#credits">Credits</a></figcaption></figure>` : ''}
       <div style="display:flex;gap:14px;align-items:flex-start;margin-top:6px">${PH[w.id] ? '' : bottleIcon(w.type)}
         <div><h1 style="font-size:30px">${esc(w.name)} <span class="num">${w.vintage}</span></h1>
         <p class="muted" style="margin-top:4px">${esc(w.producer)} · ${esc(w.appellation)}, ${esc(w.region)}</p></div></div>
@@ -1030,7 +1030,7 @@
 
   VIEWS.credits = () => {
     const rows = D.WINES.filter(w => PH[w.id]).map(w => { const p = PH[w.id]; return `<div class="item">${thumb(w.id, w.type)}<div class="main"><div class="nm">${esc(w.name)} ${w.vintage}</div>
-      <div class="sub" style="white-space:normal">${p.vintage && p.vintage !== w.vintage ? 'Photo shows the ' + esc(p.vintage) + ' vintage. ' : ''}${esc(p.author)} · <a href="${esc(p.licenseUrl || p.page)}" rel="noopener" target="_blank">${esc(p.license)}</a> · <a href="${esc(p.page)}" rel="noopener" target="_blank">Source</a></div></div></div>`; }).join('');
+      <div class="sub" style="white-space:normal">${p.shows ? 'Photo shows ' + esc(p.shows) + '. ' : p.vintage && p.vintage !== w.vintage ? 'Photo shows the ' + esc(p.vintage) + ' vintage. ' : ''}${esc(p.author)} · <a href="${esc(p.licenseUrl || p.page)}" rel="noopener" target="_blank">${esc(p.license)}</a> · <a href="${esc(p.page)}" rel="noopener" target="_blank">Source</a></div></div></div>`; }).join('');
     shell({ title: 'Photo credits', back: 'profile' }, `<p class="lead" style="margin:6px 0 10px">Wine photos come from Wikimedia Commons under free licences. Many show a different vintage from the one listed. Wines without a free photo show a bottle icon. Photos were resized and cropped.</p>
       ${rows ? `<div class="list">${rows}</div>` : '<p class="muted">No photos are loaded.</p>'}`);
   };
