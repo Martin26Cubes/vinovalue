@@ -37,14 +37,18 @@ async function test(id, source, url, check, opts = {}) {
       http = String(r.status);
       sha = createHash('sha256').update(r.text).digest('hex').slice(0, 16);
       if (r.status >= 200 && r.status < 300) {
-        const value = await check(r);
-        observed = typeof value === 'string' ? value : value.text;
-        status = (opts.expect ? opts.expect(value) : true) ? 'PASS' : 'DEGRADED';
+        try {
+          const value = await check(r);
+          observed = typeof value === 'string' ? value : value.text;
+          status = (opts.expect ? opts.expect(value, r) : true) ? 'PASS' : 'DEGRADED';
+        } catch (e) {
+          status = 'DEGRADED'; observed = `unparsable content (${e.message.slice(0, 80)}): ` + r.text.slice(0, 80);
+        }
         break;
       }
       observed = `HTTP ${r.status}: ` + r.text.slice(0, 120);
       const retryAfter = Number(r.headers.get('retry-after')) || 0;
-      if (attempt < tries && (r.status === 429 || r.status >= 500)) await sleep(Math.max(retryAfter * 1000, 6000 * attempt));
+      if (attempt < tries && (r.status === 429 || r.status >= 500)) await sleep(Math.min(Math.max(retryAfter * 1000, 6000 * attempt), 60000));
       else break;
     } catch (e) {
       observed = `${e.name}: ${e.message}`.slice(0, 200);
@@ -83,17 +87,19 @@ function rss(xml) {
   return { n: items.length, future, text: items.length ? `${items.length} items; latest "${title}" (${date || 'no date'})${future ? ' [FUTURE-DATED]' : ''}` : `no <item>/<entry> found (${xml.length} bytes, starts "${xml.slice(0, 60)}")` };
 }
 function robots(text) { // RFC 9309: consecutive user-agent lines form one group; empty Disallow = allow all
-  const groups = []; let cur = null, lastWasUA = false;
+  const groups = []; let cur = null, lastWasUA = false, globalDelay = null;
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.replace(/#.*/, '').trim(); if (!line) continue;
     const m = line.match(/^([A-Za-z-]+)\s*:\s*(.*)$/); if (!m) continue;
     const k = m[1].toLowerCase(), v = m[2].trim();
     if (k === 'user-agent') { if (!lastWasUA) groups.push(cur = { agents: [], disallow: [], delay: null }); cur.agents.push(v.toLowerCase()); lastWasUA = true; continue; }
-    lastWasUA = false; if (!cur) continue;
+    lastWasUA = false;
+    if (!cur) { if (k === 'crawl-delay') globalDelay = Number(v); continue; }
     if (k === 'disallow' && v) cur.disallow.push(v);
     if (k === 'crawl-delay') cur.delay = Number(v);
   }
-  const star = groups.find((g) => g.agents.includes('*')) || { disallow: [], delay: null };
+  const stars = groups.filter((g) => g.agents.includes('*')); // RFC 9309: groups for the same agent are merged
+  const star = { disallow: stars.flatMap((g) => g.disallow), delay: stars.map((g) => g.delay).find((d) => d != null) ?? globalDelay };
   const ai = ['claudebot', 'gptbot', 'ccbot', 'anthropic-ai'].filter((a) => groups.some((g) => g.agents.includes(a) && g.disallow.includes('/')));
   return { text: `* : ${star.disallow.length} disallowed paths${star.disallow.includes('/') ? ' (whole site)' : ''}, crawl-delay ${star.delay ?? 'none'}; AI bots blocked from whole site: ${ai.join(', ') || 'none'}` };
 }
@@ -115,8 +121,8 @@ await test('FX-1b', 'ECB daily reference rates (XML file)',
 
 await test('FX-2', 'ECB HICP Germany, annual rate',
   'https://data-api.ecb.europa.eu/service/data/ICP/M.DE.N.000000.4.ANR?lastNObservations=1&format=csvdata',
-  (r) => { const x = csvRows(r.text)[0] || {}; return { v: Number(x.OBS_VALUE), text: `HICP DE ${x.TIME_PERIOD}: ${x.OBS_VALUE}%` }; },
-  { expectText: 'number between -5 and 15', expect: ({ v }) => v > -5 && v < 15, retries: 2 });
+  (r) => { const x = csvRows(r.text)[0] || {}; return { v: Number(x.OBS_VALUE), p: x.TIME_PERIOD, text: `HICP DE ${x.TIME_PERIOD}: ${x.OBS_VALUE}%` }; },
+  { expectText: 'number between -5 and 15, period within 4 months', expect: ({ v, p }) => v > -5 && v < 15 && NOW - Date.parse(p + '-01') < 125 * 864e5, retries: 2 });
 
 // --- Appellations / master data ------------------------------------------------
 await test('GI-1', 'EU eAmbrosia GI register (single GI)',
@@ -162,7 +168,7 @@ await test('WX-1', 'Open-Meteo historical weather: Pauillac Apr-Sep 2022 (free t
 
 await sleep(6000); // GDELT allows at most one request per 5 s; shared CI IPs are often throttled
 await test('NW-1', 'GDELT DOC 2.0 article list, English (unreliable from shared CI IPs)',
-  'https://api.gdeltproject.org/api/v2/doc/doc?query=%22wine%20investment%22&mode=artlist&format=json&maxrecords=5&timespan=1m',
+  'https://api.gdeltproject.org/api/v2/doc/doc?query=%22wine%20investment%22%20sourcelang:english&mode=artlist&format=json&maxrecords=5&timespan=1m',
   (r) => { const a = JSON.parse(r.text).articles || []; return { n: a.length, text: a.map((x) => `${x.domain} (${x.language})`).join('; ') || 'no articles' }; },
   { ...J, expectText: '>= 1 article', expect: ({ n }) => n >= 1, retries: 2 });
 await sleep(6000);
@@ -194,7 +200,7 @@ await test('PX-2', 'Bordeaux Index LiveTrade API page', 'https://bordeauxindex.c
 
 // --- robots.txt compliance register ---------------------------------------------------
 for (const [id, host] of [['RB-1', 'www.wine-searcher.com'], ['RB-2', 'www.idealwine.com'], ['RB-3', 'www.vivino.com'], ['RB-4', 'www.liv-ex.com'], ['RB-5', 'www.sothebys.com']]) {
-  await test(id, `robots.txt ${host}`, `https://${host}/robots.txt`, (r) => robots(r.text), { expectText: 'parsed' });
+  await test(id, `robots.txt ${host}`, `https://${host}/robots.txt`, (r) => robots(r.text), { expectText: 'plain-text robots file with user-agent lines', expect: (x, r) => /user-agent\s*:/i.test(r.text) && !/^\s*</.test(r.text) });
 }
 
 // --- output ----------------------------------------------------------------------------
