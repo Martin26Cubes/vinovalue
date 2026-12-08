@@ -1,0 +1,11 @@
+{
+  "name": "vinovalue",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Vino Value: static mobile web-app prototype (no runtime dependencies)",
+  "scripts": {
+    "build": "node tools/build.mjs",
+    "start": "npx --yes http-server dist -p ${PORT:-8080}"
+  },
+  "engines": { "node": ">=18" }
+}
