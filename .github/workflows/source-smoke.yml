@@ -13,9 +13,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: '20' }
-      - run: node tools/source-smoke.mjs --out source-smoke.md
+      - run: node tools/source-smoke.mjs --out source-smoke.md --json source-smoke.json
       - run: cat source-smoke.md >> "$GITHUB_STEP_SUMMARY"
         if: always()
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: source-smoke, path: source-smoke.md }
+        with: { name: source-smoke, path: "source-smoke.*", retention-days: 90 }

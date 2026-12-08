@@ -1,145 +1,219 @@
 #!/usr/bin/env node
-// Vino Value — data source smoke tests.
-// Runs one small, polite, read-only request against each free/public source named in the
-// data source report and prints a pass/fail table with the key value observed.
-// Usage: node tools/source-smoke.mjs [--out results.md]
-// Needs Node 18+ (global fetch). No dependencies. Respects a 1.5 s pause between hosts.
+// Vino Value — data source smoke tests (v2).
+// One small, polite, read-only request per free/public source named in the data source report.
+// Each test has an expectation on the CONTENT, not just the HTTP status:
+//   PASS      = HTTP 2xx and the expectation holds
+//   DEGRADED  = HTTP 2xx but the expectation fails (empty feed, 0 rows, NaN ...)
+//   FAIL      = non-2xx, timeout or network error
+// Tests marked critical make the process exit 1 when not PASS (so the workflow turns red).
+// Usage: node tools/source-smoke.mjs [--out results.md] [--json results.json]
+// Node 18+, no dependencies.
 
-const UA = 'VinoValue-source-smoke/0.1 (+https://vinovalue.26cubes.com)';
+import { createHash } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
+
+const UA = 'VinoValue-source-smoke/0.2 (+https://vinovalue.26cubes.com)';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = [];
+const NOW = Date.now();
 
 async function get(url, { accept = '*/*', timeout = 30000 } = {}) {
   const ctl = new AbortController();
   const t = setTimeout(() => ctl.abort(), timeout);
   try {
     const res = await fetch(url, { headers: { 'User-Agent': UA, Accept: accept }, signal: ctl.signal, redirect: 'follow' });
-    const text = await res.text();
-    return { status: res.status, text, headers: res.headers };
+    return { status: res.status, text: await res.text(), headers: res.headers };
   } finally { clearTimeout(t); }
 }
 
-async function test(id, source, url, check, opts) {
+// opts: { critical, expect(value) -> bool, expectText, accept, timeout, retries }
+async function test(id, source, url, check, opts = {}) {
   const started = Date.now();
-  let status = 'FAIL', http = '-', observed = '';
-  try {
-    const r = await get(url, opts);
-    http = String(r.status);
-    if (r.status >= 200 && r.status < 300) {
-      observed = await check(r);
-      status = 'PASS';
-    } else {
-      observed = r.text.slice(0, 160).replace(/\s+/g, ' ');
+  let status = 'FAIL', http = '-', observed = '', sha = '';
+  const tries = 1 + (opts.retries ?? 1);
+  for (let attempt = 1; attempt <= tries; attempt++) {
+    try {
+      const r = await get(url, opts);
+      http = String(r.status);
+      sha = createHash('sha256').update(r.text).digest('hex').slice(0, 16);
+      if (r.status >= 200 && r.status < 300) {
+        const value = await check(r);
+        observed = typeof value === 'string' ? value : value.text;
+        status = (opts.expect ? opts.expect(value) : true) ? 'PASS' : 'DEGRADED';
+        break;
+      }
+      observed = `HTTP ${r.status}: ` + r.text.slice(0, 120);
+      const retryAfter = Number(r.headers.get('retry-after')) || 0;
+      if (attempt < tries && (r.status === 429 || r.status >= 500)) await sleep(Math.max(retryAfter * 1000, 6000 * attempt));
+      else break;
+    } catch (e) {
+      observed = `${e.name}: ${e.message}`.slice(0, 200);
+      if (attempt < tries) await sleep(5000 * attempt);
     }
-  } catch (e) {
-    observed = `${e.name}: ${e.message}`.slice(0, 200);
   }
   const ms = Date.now() - started;
-  results.push({ id, source, status, http, ms, observed: String(observed).replace(/\|/g, '/').replace(/\s+/g, ' ').slice(0, 400), url });
-  console.error(`${status.padEnd(4)} ${id} ${source} (${http}, ${ms} ms) ${observed}`);
+  const row = { id, source, critical: !!opts.critical, status, http, ms, sha256_16: sha, expected: opts.expectText || '2xx', observed: String(observed).replace(/\|/g, '/').replace(/\s+/g, ' ').slice(0, 400), url };
+  results.push(row);
+  console.error(`${status.padEnd(8)} ${id}${row.critical ? '*' : ' '} ${source} (${http}, ${ms} ms) ${row.observed}`);
   await sleep(1500);
 }
 
+// --- helpers -------------------------------------------------------------
+function csvRows(text) { // quoted fields may contain commas and quotes
+  const rows = []; let row = [], f = '', q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) { if (c === '"' && text[i + 1] === '"') { f += '"'; i++; } else if (c === '"') q = false; else f += c; }
+    else if (c === '"') q = true;
+    else if (c === ',') { row.push(f); f = ''; }
+    else if (c === '\n' || c === '\r') { if (c === '\r' && text[i + 1] === '\n') i++; row.push(f); rows.push(row); row = []; f = ''; }
+    else f += c;
+  }
+  if (f || row.length) { row.push(f); rows.push(row); }
+  const [h, ...body] = rows.filter((r) => r.length > 1);
+  return body.map((r) => Object.fromEntries(h.map((k, i) => [k, r[i]])));
+}
+function rss(xml) {
+  const items = xml.match(/<(item|entry)[\s>][\s\S]*?<\/\1>/g) || [];
+  const first = items[0] || '';
+  const title = (first.match(/<title[^>]*>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/title>/) || [])[1]?.trim();
+  const date = (first.match(/<(?:pubDate|updated|published|dc:date)>([^<]+)</) || [])[1]?.trim();
+  const ts = date ? Date.parse(date) : NaN;
+  const future = Number.isFinite(ts) && ts > NOW + 3600e3;
+  return { n: items.length, future, text: items.length ? `${items.length} items; latest "${title}" (${date || 'no date'})${future ? ' [FUTURE-DATED]' : ''}` : `no <item>/<entry> found (${xml.length} bytes, starts "${xml.slice(0, 60)}")` };
+}
+function robots(text) { // RFC 9309: consecutive user-agent lines form one group; empty Disallow = allow all
+  const groups = []; let cur = null, lastWasUA = false;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.replace(/#.*/, '').trim(); if (!line) continue;
+    const m = line.match(/^([A-Za-z-]+)\s*:\s*(.*)$/); if (!m) continue;
+    const k = m[1].toLowerCase(), v = m[2].trim();
+    if (k === 'user-agent') { if (!lastWasUA) groups.push(cur = { agents: [], disallow: [], delay: null }); cur.agents.push(v.toLowerCase()); lastWasUA = true; continue; }
+    lastWasUA = false; if (!cur) continue;
+    if (k === 'disallow' && v) cur.disallow.push(v);
+    if (k === 'crawl-delay') cur.delay = Number(v);
+  }
+  const star = groups.find((g) => g.agents.includes('*')) || { disallow: [], delay: null };
+  const ai = ['claudebot', 'gptbot', 'ccbot', 'anthropic-ai'].filter((a) => groups.some((g) => g.agents.includes(a) && g.disallow.includes('/')));
+  return { text: `* : ${star.disallow.length} disallowed paths${star.disallow.includes('/') ? ' (whole site)' : ''}, crawl-delay ${star.delay ?? 'none'}; AI bots blocked from whole site: ${ai.join(', ') || 'none'}` };
+}
 const sparql = (q) => 'https://query.wikidata.org/sparql?format=json&query=' + encodeURIComponent(q);
-const firstItemTitle = (xml) => {
-  const item = (xml.match(/<(item|entry)[\s>][\s\S]*?<\/\1>/) || [''])[0];
-  const title = (item.match(/<title[^>]*>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/title>/) || [])[1];
-  const date = (item.match(/<(?:pubDate|updated|published|dc:date)>([^<]+)</) || [])[1];
-  const m = title ? [null, title, date || 'no date'] : null;
-  return m ? `latest: "${m[1].trim()}" (${m[2].trim()})` : 'feed parsed, no <item> found';
-};
+const J = { accept: 'application/json' };
+const SJ = { accept: 'application/sparql-results+json', timeout: 70000 };
+const day = (d) => new Date(d).toISOString().slice(0, 10);
 
+// --- FX and macro -----------------------------------------------------------
 await test('FX-1', 'ECB reference FX (SDMX API)',
   'https://data-api.ecb.europa.eu/service/data/EXR/D.USD+GBP+CHF+HKD.EUR.SP00.A?lastNObservations=1&format=csvdata',
-  (r) => r.text.trim().split('\n').slice(1).map((l) => { const c = l.split(','); const h = r.text.split('\n')[0].split(','); return `${c[h.indexOf('CURRENCY')]}=${c[h.indexOf('OBS_VALUE')]} (${c[h.indexOf('TIME_PERIOD')]})`; }).join('; '));
+  (r) => { const rows = csvRows(r.text); const v = Object.fromEntries(rows.map((x) => [x.CURRENCY, Number(x.OBS_VALUE)])); return { v, text: rows.map((x) => `${x.CURRENCY}=${x.OBS_VALUE} (${x.TIME_PERIOD})`).join('; ') }; },
+  { expectText: '4 rates; USD 0.8-1.5, GBP 0.7-1.0', expect: ({ v }) => v.USD > 0.8 && v.USD < 1.5 && v.GBP > 0.7 && v.GBP < 1.0 && v.CHF > 0.7 && v.HKD > 5 });
 
-await test('FX-1b', 'ECB daily reference rates (XML file, fallback)',
+await test('FX-1b', 'ECB daily reference rates (XML file)',
   'https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml',
-  (r) => { const d = (r.text.match(/time=['"]([\d-]+)/) || [])[1]; return ['USD', 'GBP', 'CHF', 'HKD'].map((c) => `${c}=${(r.text.match(new RegExp(`currency=['"]${c}['"] rate=['"]([\\d.]+)`)) || [])[1]}`).join('; ') + ` (${d})`; });
+  (r) => { const d = (r.text.match(/time=['"]([\d-]+)/) || [])[1]; const v = Object.fromEntries(['USD', 'GBP', 'CHF', 'HKD'].map((c) => [c, Number((r.text.match(new RegExp(`currency=['"]${c}['"] rate=['"]([\\d.]+)`)) || [])[1])])); return { v, d, text: Object.entries(v).map(([k, x]) => `${k}=${x}`).join('; ') + ` (${d})` }; },
+  { critical: true, expectText: 'rates in range, date within 5 days', expect: ({ v, d }) => v.USD > 0.8 && v.USD < 1.5 && v.GBP > 0.7 && v.GBP < 1.0 && NOW - Date.parse(d) < 5 * 864e5 });
 
 await test('FX-2', 'ECB HICP Germany, annual rate',
   'https://data-api.ecb.europa.eu/service/data/ICP/M.DE.N.000000.4.ANR?lastNObservations=1&format=csvdata',
-  (r) => { const [h, l] = r.text.trim().split('\n'); const H = h.split(','), C = l.split(','); return `HICP DE ${C[H.indexOf('TIME_PERIOD')]}: ${C[H.indexOf('OBS_VALUE')]}%`; });
+  (r) => { const x = csvRows(r.text)[0] || {}; return { v: Number(x.OBS_VALUE), text: `HICP DE ${x.TIME_PERIOD}: ${x.OBS_VALUE}%` }; },
+  { expectText: 'number between -5 and 15', expect: ({ v }) => v > -5 && v < 15, retries: 2 });
 
+// --- Appellations / master data ------------------------------------------------
 await test('GI-1', 'EU eAmbrosia GI register (single GI)',
   'https://webgate.ec.europa.eu/eambrosia-api/api/v1/geographical-indications/EUGI00000001005',
-  (r) => { const j = JSON.parse(r.text); const n = (j.protectedNames || [])[0]; return `${n?.name || n || '?'} | ${j.giType} | ${j.productType} | ${(j.countries || []).join(',')} | protected ${j.euProtectionDate}`; }, { accept: 'application/json' });
+  (r) => { const j = JSON.parse(r.text); const n = (j.protectedNames || [])[0]; const name = String(n?.name || n); return { name, j, text: `${name} | ${j.giType} | ${j.productType} | ${(j.countries || []).join(',')} | protected ${j.euProtectionDate}` }; },
+  { ...J, critical: true, expectText: 'Saumur-Champigny, PDO, WINE', expect: ({ name, j }) => /Saumur-Champigny/.test(name) && j.giType === 'PDO' && j.productType === 'WINE' });
 
-await test('GI-2', 'EU eAmbrosia GI register (change feed, last 30 days)',
-  `https://webgate.ec.europa.eu/eambrosia-api/api/v1/geographical-indications?modifiedOnFrom=${new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10)}&modifiedOnTo=${new Date().toISOString().slice(0, 10)}`,
-  (r) => { const j = JSON.parse(r.text); const arr = Array.isArray(j) ? j : (j.content || j.items || []); const wines = arr.filter((g) => g.productType === 'WINE'); return `${arr.length} GIs changed, ${wines.length} wine GIs`; }, { accept: 'application/json' });
+await test('GI-2', 'EU eAmbrosia change feed, last 30 days (needs modifiedOnFrom AND modifiedOnTo)',
+  `https://webgate.ec.europa.eu/eambrosia-api/api/v1/geographical-indications?modifiedOnFrom=${day(NOW - 30 * 864e5)}&modifiedOnTo=${day(NOW)}`,
+  (r) => { const j = JSON.parse(r.text); const arr = Array.isArray(j) ? j : (j.content || j.items || []); const shape = Array.isArray(j) ? 'plain array, no paging fields' : `object{${Object.keys(j).slice(0, 6).join(',')}}`; const wines = arr.filter((g) => g.productType === 'WINE').length; return { n: arr.length, text: `${arr.length} GIs changed, ${wines} wine; response: ${shape}` }; },
+  { ...J, critical: true, expectText: '>= 1 changed GI', expect: ({ n }) => n >= 1 });
 
-await test('TR-1', 'UN Comtrade preview (France wine exports 2023, HS 2204)',
-  'https://comtradeapi.un.org/public/v1/preview/C/A/HS?reporterCode=251&period=2023&cmdCode=2204&flowCode=X&partnerCode=0,276,842,826,156',
-  (r) => (JSON.parse(r.text).data || []).map((d) => `${d.partnerDesc || d.partnerCode}=${(d.primaryValue / 1e6).toFixed(0)}M USD`).join('; '));
+await test('MD-1', 'Wikidata SPARQL: winery items (P31 = Q156362, direct)',
+  sparql('SELECT (COUNT(DISTINCT ?w) AS ?n) WHERE { ?w wdt:P31 wd:Q156362 }'),
+  (r) => { const n = Number(JSON.parse(r.text).results.bindings[0].n.value); return { n, text: `winery items: ${n}` }; },
+  { ...SJ, expectText: '> 1000', expect: ({ n }) => n > 1000 });
 
-await test('WX-1', 'Open-Meteo historical weather (Pauillac, Apr-Sep 2022)',
-  'https://archive-api.open-meteo.com/v1/archive?latitude=45.2&longitude=-0.75&start_date=2022-04-01&end_date=2022-09-30&daily=temperature_2m_max,temperature_2m_mean,precipitation_sum&timezone=Europe%2FParis',
-  (r) => { const d = JSON.parse(r.text).daily; const n = d.time.length; const mean = d.temperature_2m_mean.reduce((a, b) => a + b, 0) / n; const rain = d.precipitation_sum.reduce((a, b) => a + b, 0); const hot = d.temperature_2m_max.filter((t) => t >= 35).length; return `${n} days, mean ${mean.toFixed(1)} C, rain ${rain.toFixed(0)} mm, days >=35 C: ${hot}`; });
-
-await test('MD-1', 'Wikidata SPARQL (count of wineries, Q156362)',
-  sparql('SELECT (COUNT(DISTINCT ?w) AS ?n) WHERE { ?w wdt:P31/wdt:P279* wd:Q156362 }'),
-  (r) => `wineries: ${JSON.parse(r.text).results.bindings[0].n.value}`, { accept: 'application/sparql-results+json', timeout: 70000 });
-
-await test('MD-2', 'Wikidata: LWIN / VIVC / eAmbrosia external-ID properties',
+await test('MD-2', 'Wikidata: external-ID properties (LWIN, VIVC, eAmbrosia, Wine-Searcher, Vivino)',
   sparql('SELECT ?p ?l WHERE { ?p a wikibase:Property; rdfs:label ?l. FILTER(LANG(?l)="en") FILTER(CONTAINS(LCASE(?l),"lwin") || CONTAINS(LCASE(?l),"vivc") || CONTAINS(LCASE(?l),"eambrosia") || CONTAINS(LCASE(?l),"wine-searcher") || CONTAINS(LCASE(?l),"vivino")) }'),
-  (r) => JSON.parse(r.text).results.bindings.map((b) => `${b.p.value.split('/').pop()} ${b.l.value}`).join('; ') || 'none found', { accept: 'application/sparql-results+json', timeout: 70000 });
+  (r) => { const b = JSON.parse(r.text).results.bindings.map((x) => `${x.p.value.split('/').pop()} ${x.l.value}`); return { b, text: b.join('; ') || 'none found' }; },
+  { ...SJ, expectText: 'P3904 and P9854 present', expect: ({ b }) => b.some((x) => x.startsWith('P3904')) && b.some((x) => x.startsWith('P9854')) });
 
-await test('MD-2b', 'Wikidata: items with VIVC grape ID (P3904) and eAmbrosia ID (P9854)',
+await test('MD-2b', 'Wikidata: grape-variety items with VIVC ID (P3904); GI items with eAmbrosia ID (P9854)',
   sparql('SELECT (COUNT(DISTINCT ?g) AS ?grapes) (COUNT(DISTINCT ?a) AS ?gis) WHERE { { ?g wdt:P3904 ?v } UNION { ?a wdt:P9854 ?e } }'),
-  (r) => { const b = JSON.parse(r.text).results.bindings[0]; return `${b.grapes.value} items with VIVC ID; ${b.gis.value} items with eAmbrosia ID`; }, { accept: 'application/sparql-results+json', timeout: 70000 });
+  (r) => { const b = JSON.parse(r.text).results.bindings[0]; const g = Number(b.grapes.value), a = Number(b.gis.value); return { g, a, text: `${g} grape-variety items with a VIVC ID; ${a} GI items with an eAmbrosia ID` }; },
+  { ...SJ, expectText: 'both > 500', expect: ({ g, a }) => g > 500 && a > 500 });
 
 await test('MD-3', 'UC Davis AVA boundaries (GeoJSON, CC0)',
   'https://raw.githubusercontent.com/UCDavisLibrary/ava/master/avas_aggregated_files/avas.geojson',
-  (r) => `${JSON.parse(r.text).features.length} AVA polygons`);
+  (r) => { const n = JSON.parse(r.text).features.length; return { n, text: `${n} AVA polygons` }; },
+  { expectText: '>= 250', expect: ({ n }) => n >= 250 });
 
-await test('MD-4', 'Open Food Facts, category wines',
-  'https://world.openfoodfacts.org/api/v2/search?categories_tags_en=wines&page_size=1&fields=code',
-  (r) => `${JSON.parse(r.text).count} wine products`);
+// --- Signals ---------------------------------------------------------------------
+await test('TR-1', 'UN Comtrade preview: France wine exports 2023 (HS 2204) to World/DE/US/UK/CN',
+  'https://comtradeapi.un.org/public/v1/preview/C/A/HS?reporterCode=251&period=2023&cmdCode=2204&flowCode=X&partnerCode=0,276,842,826,156',
+  (r) => { const d = JSON.parse(r.text).data || []; return { n: d.length, text: d.map((x) => `${x.partnerCode}=${(x.primaryValue / 1e6).toFixed(0)}M USD`).join('; ') }; },
+  { ...J, expectText: '5 partner rows', expect: ({ n }) => n === 5 });
 
-await test('NW-1', 'GDELT DOC 2.0 article list',
-  'http://api.gdeltproject.org/api/v2/doc/doc?query=%22wine%20investment%22&mode=artlist&format=json&maxrecords=5&timespan=1m',
-  (r) => (JSON.parse(r.text).articles || []).map((a) => `${a.domain} (${a.language})`).join('; ') || 'no articles');
+await test('WX-1', 'Open-Meteo historical weather: Pauillac Apr-Sep 2022 (free tier is non-commercial)',
+  'https://archive-api.open-meteo.com/v1/archive?latitude=45.2&longitude=-0.75&start_date=2022-04-01&end_date=2022-09-30&daily=temperature_2m_max,temperature_2m_mean,precipitation_sum&timezone=Europe%2FParis',
+  (r) => { const d = JSON.parse(r.text).daily; const n = d.time.length; const mean = d.temperature_2m_mean.reduce((a, b) => a + b, 0) / n; const rain = d.precipitation_sum.reduce((a, b) => a + b, 0); const hot = d.temperature_2m_max.filter((t) => t >= 35).length; return { n, mean, text: `${n} days, mean ${mean.toFixed(1)} C, rain ${rain.toFixed(0)} mm, days >=35 C: ${hot}` }; },
+  { ...J, expectText: '183 days, mean 15-25 C', expect: ({ n, mean }) => n === 183 && mean > 15 && mean < 25 });
 
-await sleep(6000); // GDELT asks for at most one request every 5 s
-await test('NW-2', 'GDELT DOC 2.0 volume timeline (German)',
-  'http://api.gdeltproject.org/api/v2/doc/doc?query=(Weininvestment%20OR%20%22Wein%20als%20Geldanlage%22)%20sourcelang:german&mode=timelinevol&format=json&timespan=3m',
-  (r) => { const s = JSON.parse(r.text).timeline?.[0]?.data || []; return `${s.length} daily points, max ${Math.max(...s.map((x) => x.value))}`; });
+await sleep(6000); // GDELT allows at most one request per 5 s; shared CI IPs are often throttled
+await test('NW-1', 'GDELT DOC 2.0 article list, English (unreliable from shared CI IPs)',
+  'https://api.gdeltproject.org/api/v2/doc/doc?query=%22wine%20investment%22&mode=artlist&format=json&maxrecords=5&timespan=1m',
+  (r) => { const a = JSON.parse(r.text).articles || []; return { n: a.length, text: a.map((x) => `${x.domain} (${x.language})`).join('; ') || 'no articles' }; },
+  { ...J, expectText: '>= 1 article', expect: ({ n }) => n >= 1, retries: 2 });
+await sleep(6000);
+await test('NW-2', 'GDELT DOC 2.0 volume timeline, German (Wein + Geldanlage/Investment)',
+  'https://api.gdeltproject.org/api/v2/doc/doc?query=Wein%20(Geldanlage%20OR%20Investment%20OR%20Weininvestment)%20sourcelang:german&mode=timelinevol&format=json&timespan=3m',
+  (r) => { const s = JSON.parse(r.text).timeline?.[0]?.data || []; const nz = s.filter((x) => x.value > 0).length; return { n: s.length, nz, text: `${s.length} daily points, ${nz} non-zero, max ${s.length ? Math.max(...s.map((x) => x.value)) : 'n/a'}` }; },
+  { ...J, expectText: '>= 30 points, >= 1 non-zero', expect: ({ n, nz }) => n >= 30 && nz >= 1, retries: 2 });
 
-for (const [id, name, url] of [
-  ['NW-3', 'Liv-ex blog RSS', 'https://www.liv-ex.com/feed/'],
-  ['NW-4', 'Decanter RSS', 'https://www.decanter.com/feed'],
-  ['NW-5', 'The Drinks Business RSS', 'https://www.thedrinksbusiness.com/feed/'],
-  ['NW-6', 'Falstaff RSS (DE)', 'https://www.falstaff.com/feed'],
-  ['NW-7', 'Meininger Weinwirtschaft RSS (DE)', 'https://www.meininger.de/rss.xml'],
-  ['NW-8', 'Wine-Searcher news RSS', 'https://www.wine-searcher.com/rss/news'],
-]) await test(id, name, url, (r) => firstItemTitle(r.text), { accept: 'application/rss+xml, application/xml, text/xml' });
+// --- News feeds ------------------------------------------------------------------
+for (const [id, name, url, critical] of [
+  ['NW-3', 'Liv-ex blog RSS', 'https://www.liv-ex.com/feed/', true],
+  ['NW-4', 'Decanter RSS', 'https://www.decanter.com/feed', true],
+  ['NW-5', 'The Drinks Business RSS', 'https://www.thedrinksbusiness.com/feed/', false],
+  ['NW-6', 'Falstaff RSS (DE)', 'https://www.falstaff.com/feed', false],
+  ['NW-7', 'Meininger RSS (DE)', 'https://www.meininger.de/rss.xml', true],
+  ['NW-8', 'Wine-Searcher news RSS', 'https://www.wine-searcher.com/rss/news', false],
+]) await test(id, name, url, (r) => rss(r.text), { accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml', critical, expectText: '>= 1 item, not future-dated', expect: (x) => x.n >= 1 && !x.future });
 
-await test('PX-1', 'Liv-ex LWIN download page', 'https://www.liv-ex.com/lwin/',
-  (r) => (r.text.match(/Creative Commons[^<]{0,120}/i) || ['no "Creative Commons" text'])[0]);
-
+// --- Licence wording monitors and partner pages -----------------------------------------
+await test('PX-1', 'Liv-ex LWIN page: licence wording', 'https://www.liv-ex.com/lwin/',
+  (r) => { const m = r.text.match(/[^<>]{0,80}Creative Commons[^<>]{0,120}/i); return { m, text: m ? m[0].trim() : 'no "Creative Commons" text' }; },
+  { expectText: 'mentions Creative Commons', expect: ({ m }) => !!m });
+await test('PX-1b', 'Liv-ex display requirements page', 'https://www.liv-ex.com/display-requirements/',
+  (r) => { const m = /Redistribution Licen[cs]e/i.test(r.text); return { m, text: m ? 'mentions Redistribution Licence' : 'wording not found (changed?)' }; },
+  { expectText: 'mentions Redistribution Licence', expect: ({ m }) => m });
 await test('PX-2', 'Bordeaux Index LiveTrade API page', 'https://bordeauxindex.com/livetrade/api',
-  (r) => (r.text.match(/<title>([^<]*)<\/title>/i) || [, 'no title'])[1]);
+  (r) => { const t = (r.text.match(/<title>([^<]*)<\/title>/i) || [, ''])[1]; return { t, text: t || 'no title' }; },
+  { expectText: 'title mentions API', expect: ({ t }) => /API/i.test(t) });
 
-for (const [id, host] of [['RB-1', 'www.wine-searcher.com'], ['RB-2', 'www.idealwine.com'], ['RB-3', 'www.vivino.com'], ['RB-4', 'www.liv-ex.com']]) {
-  await test(id, `robots.txt ${host}`, `https://${host}/robots.txt`, (r) => {
-    const g = r.text.split(/\n(?=user-agent)/i).find((b) => /user-agent:\s*\*/i.test(b)) || '';
-    const dis = (g.match(/^disallow:.*$/gim) || []).length;
-    return `${dis} Disallow rules for *; mentions VinoValue UA: no`;
-  });
+// --- robots.txt compliance register ---------------------------------------------------
+for (const [id, host] of [['RB-1', 'www.wine-searcher.com'], ['RB-2', 'www.idealwine.com'], ['RB-3', 'www.vivino.com'], ['RB-4', 'www.liv-ex.com'], ['RB-5', 'www.sothebys.com']]) {
+  await test(id, `robots.txt ${host}`, `https://${host}/robots.txt`, (r) => robots(r.text), { expectText: 'parsed' });
 }
 
-const pass = results.filter((r) => r.status === 'PASS').length;
+// --- output ----------------------------------------------------------------------------
+const count = (s) => results.filter((r) => r.status === s).length;
+const critFail = results.filter((r) => r.critical && r.status !== 'PASS');
+const runId = process.env.GITHUB_RUN_ID || 'local';
+const sha = (process.env.GITHUB_SHA || 'local').slice(0, 7);
 const md = [
   `# Vino Value source smoke test — ${new Date().toISOString()}`,
   '',
-  `${pass}/${results.length} passed. Runner: ${process.env.GITHUB_ACTIONS ? 'GitHub Actions (ubuntu-latest)' : 'local'}.`,
+  `Run ${runId} · script commit ${sha} · ${count('PASS')} PASS, ${count('DEGRADED')} DEGRADED, ${count('FAIL')} FAIL of ${results.length} · critical tests not passing: ${critFail.map((r) => r.id).join(', ') || 'none'}`,
   '',
-  '| ID | Source | Result | HTTP | ms | Observed |',
-  '|---|---|---|---|---|---|',
-  ...results.map((r) => `| ${r.id} | ${r.source} | ${r.status} | ${r.http} | ${r.ms} | ${r.observed} |`),
+  '| ID | Source | Critical | Result | HTTP | ms | Expected | Observed | Body sha256/16 |',
+  '|---|---|---|---|---|---|---|---|---|',
+  ...results.map((r) => `| ${r.id} | ${r.source} | ${r.critical ? 'yes' : ''} | ${r.status} | ${r.http} | ${r.ms} | ${r.expected} | ${r.observed} | ${r.sha256_16} |`),
   '',
 ].join('\n');
 console.log(md);
-const outIdx = process.argv.indexOf('--out');
-if (outIdx > 0) (await import('node:fs')).writeFileSync(process.argv[outIdx + 1], md);
+const arg = (k) => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : null; };
+if (arg('--out')) writeFileSync(arg('--out'), md);
+if (arg('--json')) writeFileSync(arg('--json'), JSON.stringify({ run: runId, sha, at: new Date().toISOString(), results }, null, 2));
+process.exitCode = critFail.length ? 1 : 0;
