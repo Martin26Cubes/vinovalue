@@ -177,7 +177,7 @@ for (const [id, name, url, critical] of [
   ['NW-4', 'Decanter RSS', 'https://www.decanter.com/feed', true],
   ['NW-5', 'The Drinks Business RSS', 'https://www.thedrinksbusiness.com/feed/', false],
   ['NW-6', 'Falstaff RSS (DE)', 'https://www.falstaff.com/feed', false],
-  ['NW-7', 'Meininger RSS (DE)', 'https://www.meininger.de/rss.xml', true],
+  ['NW-7', 'Meininger RSS (DE; items can be future-dated, ingest must clamp)', 'https://www.meininger.de/rss.xml', false],
   ['NW-8', 'Wine-Searcher news RSS', 'https://www.wine-searcher.com/rss/news', false],
 ]) await test(id, name, url, (r) => rss(r.text), { accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml', critical, expectText: '>= 1 item, not future-dated', expect: (x) => x.n >= 1 && !x.future });
 
