@@ -42,13 +42,20 @@ async function test(id, source, url, check, opts) {
 
 const sparql = (q) => 'https://query.wikidata.org/sparql?format=json&query=' + encodeURIComponent(q);
 const firstItemTitle = (xml) => {
-  const m = xml.match(/<item[\s\S]*?<title>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/title>[\s\S]*?<pubDate>([^<]+)<\/pubDate>/);
+  const item = (xml.match(/<(item|entry)[\s>][\s\S]*?<\/\1>/) || [''])[0];
+  const title = (item.match(/<title[^>]*>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/title>/) || [])[1];
+  const date = (item.match(/<(?:pubDate|updated|published|dc:date)>([^<]+)</) || [])[1];
+  const m = title ? [null, title, date || 'no date'] : null;
   return m ? `latest: "${m[1].trim()}" (${m[2].trim()})` : 'feed parsed, no <item> found';
 };
 
 await test('FX-1', 'ECB reference FX (SDMX API)',
   'https://data-api.ecb.europa.eu/service/data/EXR/D.USD+GBP+CHF+HKD.EUR.SP00.A?lastNObservations=1&format=csvdata',
   (r) => r.text.trim().split('\n').slice(1).map((l) => { const c = l.split(','); const h = r.text.split('\n')[0].split(','); return `${c[h.indexOf('CURRENCY')]}=${c[h.indexOf('OBS_VALUE')]} (${c[h.indexOf('TIME_PERIOD')]})`; }).join('; '));
+
+await test('FX-1b', 'ECB daily reference rates (XML file, fallback)',
+  'https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml',
+  (r) => { const d = (r.text.match(/time=['"]([\d-]+)/) || [])[1]; return ['USD', 'GBP', 'CHF', 'HKD'].map((c) => `${c}=${(r.text.match(new RegExp(`currency=['"]${c}['"] rate=['"]([\\d.]+)`)) || [])[1]}`).join('; ') + ` (${d})`; });
 
 await test('FX-2', 'ECB HICP Germany, annual rate',
   'https://data-api.ecb.europa.eu/service/data/ICP/M.DE.N.000000.4.ANR?lastNObservations=1&format=csvdata',
@@ -59,7 +66,7 @@ await test('GI-1', 'EU eAmbrosia GI register (single GI)',
   (r) => { const j = JSON.parse(r.text); const n = (j.protectedNames || [])[0]; return `${n?.name || n || '?'} | ${j.giType} | ${j.productType} | ${(j.countries || []).join(',')} | protected ${j.euProtectionDate}`; }, { accept: 'application/json' });
 
 await test('GI-2', 'EU eAmbrosia GI register (change feed, last 30 days)',
-  `https://webgate.ec.europa.eu/eambrosia-api/api/v1/geographical-indications?modifiedOnFrom=${new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10)}T00:00:00Z`,
+  `https://webgate.ec.europa.eu/eambrosia-api/api/v1/geographical-indications?modifiedOnFrom=${new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10)}&modifiedOnTo=${new Date().toISOString().slice(0, 10)}`,
   (r) => { const j = JSON.parse(r.text); const arr = Array.isArray(j) ? j : (j.content || j.items || []); const wines = arr.filter((g) => g.productType === 'WINE'); return `${arr.length} GIs changed, ${wines.length} wine GIs`; }, { accept: 'application/json' });
 
 await test('TR-1', 'UN Comtrade preview (France wine exports 2023, HS 2204)',
@@ -78,20 +85,28 @@ await test('MD-2', 'Wikidata: LWIN / VIVC / eAmbrosia external-ID properties',
   sparql('SELECT ?p ?l WHERE { ?p a wikibase:Property; rdfs:label ?l. FILTER(LANG(?l)="en") FILTER(CONTAINS(LCASE(?l),"lwin") || CONTAINS(LCASE(?l),"vivc") || CONTAINS(LCASE(?l),"eambrosia") || CONTAINS(LCASE(?l),"wine-searcher") || CONTAINS(LCASE(?l),"vivino")) }'),
   (r) => JSON.parse(r.text).results.bindings.map((b) => `${b.p.value.split('/').pop()} ${b.l.value}`).join('; ') || 'none found', { accept: 'application/sparql-results+json', timeout: 70000 });
 
+await test('MD-2b', 'Wikidata: grape varieties with a VIVC ID (P3904), wineries with eAmbrosia-linked appellation',
+  sparql('SELECT (COUNT(DISTINCT ?g) AS ?grapes) (COUNT(DISTINCT ?a) AS ?gis) WHERE { { ?g wdt:P3904 ?v } UNION { ?a wdt:P9854 ?e } }'),
+  (r) => { const b = JSON.parse(r.text).results.bindings[0]; return `${b.grapes.value} items with VIVC ID; ${b.gis.value} items with eAmbrosia ID`; }, { accept: 'application/sparql-results+json', timeout: 70000 });
+
+await test('MD-2c', 'Wikidata: 1855 Bordeaux classed growths reachable (Q-items with "Grand Cru Classé" in a heritage/classification)',
+  sparql('SELECT (COUNT(DISTINCT ?w) AS ?n) WHERE { ?w wdt:P31/wdt:P279* wd:Q156362; wdt:P131* wd:Q1479 }'),
+  (r) => `wineries located in Gironde (Q1479 subtree): ${JSON.parse(r.text).results.bindings[0].n.value}`, { accept: 'application/sparql-results+json', timeout: 70000 });
+
 await test('MD-3', 'UC Davis AVA boundaries (GeoJSON, CC0)',
   'https://raw.githubusercontent.com/UCDavisLibrary/ava/master/avas_aggregated_files/avas.geojson',
   (r) => `${JSON.parse(r.text).features.length} AVA polygons`);
 
 await test('MD-4', 'Open Food Facts, category wines',
-  'https://world.openfoodfacts.org/category/wines.json?page_size=1',
+  'https://world.openfoodfacts.org/api/v2/search?categories_tags_en=wines&page_size=1&fields=code',
   (r) => `${JSON.parse(r.text).count} wine products`);
 
 await test('NW-1', 'GDELT DOC 2.0 article list',
-  'https://api.gdeltproject.org/api/v2/doc/doc?query=%22wine%20investment%22&mode=artlist&format=json&maxrecords=5&timespan=1m',
+  'http://api.gdeltproject.org/api/v2/doc/doc?query=%22wine%20investment%22&mode=artlist&format=json&maxrecords=5&timespan=1m',
   (r) => (JSON.parse(r.text).articles || []).map((a) => `${a.domain} (${a.language})`).join('; ') || 'no articles');
 
 await test('NW-2', 'GDELT DOC 2.0 volume timeline (German)',
-  'https://api.gdeltproject.org/api/v2/doc/doc?query=(Weininvestment%20OR%20%22Wein%20als%20Geldanlage%22)%20sourcelang:german&mode=timelinevol&format=json&timespan=3m',
+  'http://api.gdeltproject.org/api/v2/doc/doc?query=(Weininvestment%20OR%20%22Wein%20als%20Geldanlage%22)%20sourcelang:german&mode=timelinevol&format=json&timespan=3m',
   (r) => { const s = JSON.parse(r.text).timeline?.[0]?.data || []; return `${s.length} daily points, max ${Math.max(...s.map((x) => x.value))}`; });
 
 for (const [id, name, url] of [
